@@ -6,8 +6,14 @@ database/*.db
 database/*.db-journal
 database/*.db-wal
 
-# Detection output images (generated at runtime)
-output/
+# Ignore generated output files
+output/*
+
+# Keep parking layout directory and base images
+!output/parking_layout/
+output/parking_layout/*
+!output/parking_layout/*_base_layout.jpg
+!output/parking_layout/*_base_layout.png
 
 # Python cache
 __pycache__/
