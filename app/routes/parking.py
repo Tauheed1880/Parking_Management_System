@@ -1,11 +1,15 @@
+from datetime import datetime, timedelta
 from typing import Optional
-from fastapi import APIRouter, File, Form, Header, UploadFile
+
+from fastapi import APIRouter, File, Form, Header, Query, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.database import sqlite_db
 from src.parking.draw_parking_layout import draw_parking_layout
 from src.parking.parking_reconciliation import (
     ParkingError,
+    SUPPORTED_VEHICLE_TYPES,
     get_category,
     initialize_layouts,
     reconcile_layout,
@@ -26,6 +30,9 @@ class PaymentActionRequest(BaseModel):
 
 router = APIRouter(prefix="/api")
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+WEEKDAY_LABELS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+# SQLite strftime('%w'): 0=Sunday .. 6=Saturday -> Monday-first index
+WEEKDAY_INDEX = {"1": 0, "2": 1, "3": 2, "4": 3, "5": 4, "6": 5, "0": 6}
 
 
 @router.on_event("startup")
@@ -153,7 +160,13 @@ def get_layout_status(vehicle_type: str):
 @router.get("/vehicles")
 def get_vehicle_records():
     try:
-        records = vehicle_database.load_database().to_dict(orient="records")
+        frame = vehicle_database.load_database()
+        if not frame.empty:
+            supported = frame["vehicle_type"].astype(str).str.strip().str.casefold().isin(
+                SUPPORTED_VEHICLE_TYPES
+            )
+            frame = frame[supported]
+        records = frame.to_dict(orient="records")
         return {"ok": True, "error": None, "data": {"records": records}}
     except Exception:
         return JSONResponse(
@@ -209,6 +222,11 @@ def get_layout_slots(vehicle_type: str):
 def get_summary():
     try:
         records = vehicle_database.load_database()
+        if not records.empty:
+            supported = records["vehicle_type"].astype(str).str.strip().str.casefold().isin(
+                SUPPORTED_VEHICLE_TYPES
+            )
+            records = records[supported]
         statuses = records["status"].astype(str).str.casefold() if not records.empty else []
         inside = records[statuses == "inside"] if not records.empty else records
         exited_count = int((statuses == "exited").sum()) if not records.empty else 0
@@ -259,6 +277,141 @@ def get_summary():
             content={
                 "ok": False,
                 "error": {"code": "summary_error", "message": "Parking summary could not be loaded."},
+                "data": None,
+            },
+        )
+
+
+def _resolve_analytics_range(preset, start, end):
+    """Map a preset (or custom dates) onto a [start, end] timestamp window."""
+    now = datetime.now()
+    preset = (preset or "7d").strip().lower()
+    if preset == "custom":
+        try:
+            start_date = datetime.strptime((start or "").strip(), "%Y-%m-%d")
+            end_date = datetime.strptime((end or "").strip(), "%Y-%m-%d")
+        except (TypeError, ValueError):
+            return None
+        if start_date > end_date:
+            start_date, end_date = end_date, start_date
+        return (
+            preset,
+            start_date.strftime("%Y-%m-%d 00:00:00"),
+            end_date.strftime("%Y-%m-%d 23:59:59"),
+        )
+    if preset == "today":
+        days_back = 0
+    elif preset == "30d":
+        days_back = 29
+    else:
+        preset = "7d"
+        days_back = 6
+    start_date = now - timedelta(days=days_back)
+    return (
+        preset,
+        start_date.strftime("%Y-%m-%d 00:00:00"),
+        now.strftime("%Y-%m-%d 23:59:59"),
+    )
+
+
+@router.get("/analytics")
+def get_analytics(
+    date_range: str = Query("7d", alias="range"),
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+):
+    resolved = _resolve_analytics_range(date_range, start, end)
+    if resolved is None:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "ok": False,
+                "error": {"code": "invalid_range", "message": "Provide a valid start and end date."},
+                "data": None,
+            },
+        )
+    preset, start_ts, end_ts = resolved
+    type_parameters = tuple(SUPPORTED_VEHICLE_TYPES)
+    supported_type_filter = "LOWER(TRIM(vehicle_type)) IN (?, ?, ?)"
+    range_parameters = (start_ts, end_ts, *type_parameters)
+    try:
+        connection = sqlite_db.get_connection()
+        try:
+            type_rows = connection.execute(
+                f"""
+                SELECT vehicle_type, COUNT(*) AS count
+                FROM vehicle_records
+                WHERE entry_time >= ? AND entry_time <= ? AND {supported_type_filter}
+                GROUP BY vehicle_type
+                """,
+                range_parameters,
+            ).fetchall()
+            weekday_rows = connection.execute(
+                f"""
+                SELECT strftime('%w', entry_time) AS weekday, COUNT(*) AS count
+                FROM vehicle_records
+                WHERE entry_time >= ? AND entry_time <= ? AND {supported_type_filter}
+                GROUP BY weekday
+                """,
+                range_parameters,
+            ).fetchall()
+            hour_rows = connection.execute(
+                f"""
+                SELECT CAST(strftime('%H', entry_time) AS INTEGER) AS hour, COUNT(*) AS count
+                FROM vehicle_records
+                WHERE entry_time >= ? AND entry_time <= ? AND {supported_type_filter}
+                GROUP BY hour
+                """,
+                range_parameters,
+            ).fetchall()
+        finally:
+            connection.close()
+
+        vehicle_types = {"bus": 0, "car": 0, "motorcycle": 0}
+        total_entries = 0
+        for row in type_rows:
+            count = int(row["count"])
+            total_entries += count
+            try:
+                category = get_category(str(row["vehicle_type"]))
+            except ParkingError:
+                continue
+            if category in vehicle_types:
+                vehicle_types[category] += count
+
+        weekday_counts = [0] * 7
+        for row in weekday_rows:
+            index = WEEKDAY_INDEX.get(str(row["weekday"]))
+            if index is not None:
+                weekday_counts[index] += int(row["count"])
+
+        hour_counts = [0] * 24
+        for row in hour_rows:
+            hour = int(row["hour"] or 0)
+            if 0 <= hour < 24:
+                hour_counts[hour] += int(row["count"])
+
+        return {
+            "ok": True,
+            "error": None,
+            "data": {
+                "preset": preset,
+                "date_range": {"start": start_ts, "end": end_ts},
+                "total_entries": total_entries,
+                "vehicle_types": vehicle_types,
+                "daily": [
+                    {"label": WEEKDAY_LABELS[index], "count": weekday_counts[index]}
+                    for index in range(7)
+                ],
+                "hourly": [{"hour": hour, "count": hour_counts[hour]} for hour in range(24)],
+            },
+        }
+    except Exception:
+        return JSONResponse(
+            status_code=500,
+            content={
+                "ok": False,
+                "error": {"code": "analytics_error", "message": "Analytics could not be loaded."},
                 "data": None,
             },
         )
@@ -334,8 +487,10 @@ def confirm_exit(
     try:
         result = vehicle_database.finalize_exit_by_fee_id(fee_id)
         category = get_category(str(result["vehicle_type"]))
+        if str(result["layout_id"]).strip().lower() != category:
+            raise ParkingError("assignment_conflict", "The exited vehicle layout does not match its category.", 409)
         assigned_slot = str(result["assigned_slot"] or "")
-        reconcile_layout(str(result["vehicle_type"]))
+        reconcile_layout(category)
         if assigned_slot:
             try:
                 draw_parking_layout(category, assigned_slot)

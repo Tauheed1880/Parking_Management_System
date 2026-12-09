@@ -4,8 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Smart Parking Management System</title>
-    <link rel="stylesheet" href="/static/css/style.css">
-    <script src="/static/js/app.js" defer></script>
+    <link rel="stylesheet" href="/static/css/style.css?v=3">
+    <script src="/static/js/app.js?v=3" defer></script>
   </head>
   <body>
     <aside class="sidebar">
@@ -20,8 +20,8 @@
         <button class="nav-item" type="button" data-page-nav="records">Vehicle Records</button>
         <button class="nav-item" type="button" data-page-nav="layout">Parking Layout</button>
         <button class="nav-item" type="button" data-page-nav="reports">Parking History / Reports</button>
+        <button class="nav-item" type="button" data-page-nav="analytics">Analytics</button>
       </nav>
-      <div class="sidebar-note">FastAPI parking dashboard</div>
     </aside>
 
     <main class="main-shell">
@@ -67,7 +67,7 @@
           <div class="panel-heading"><div><h2>Recent Activity</h2><p>Latest eight vehicle records</p></div></div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Plate</th><th>Province</th><th>Type</th><th>Slot</th><th>Entry Time</th><th>Status</th></tr></thead>
+              <thead><tr><th>Plate</th><th>Province/Region</th><th>Type</th><th>Slot</th><th>Entry Time</th><th>Status</th></tr></thead>
               <tbody id="recent-activity-body"><tr><td class="empty-cell" colspan="6">Loading records</td></tr></tbody>
             </table>
           </div>
@@ -114,7 +114,7 @@
             <p id="entry-detected-plate-number" class="large-value">Will appear here after processing.</p>
           </article>
           <article class="panel result-panel text-result">
-            <h2>Province</h2>
+            <h2>Province/Region</h2>
             <p id="entry-detected-province" class="large-value">Will appear here after processing.</p>
           </article>
           <article class="panel result-panel text-result">
@@ -131,7 +131,7 @@
           <div class="panel-heading"><div><h2>Vehicle Entry Information</h2><p>Saved vehicle registration record</p></div></div>
           <dl class="information-grid">
             <div><dt>Plate</dt><dd id="entry-info-plate">Will appear here after processing.</dd></div>
-            <div><dt>Province</dt><dd id="entry-info-province">—</dd></div>
+            <div><dt>Province/Region</dt><dd id="entry-info-province">—</dd></div>
             <div><dt>Vehicle Type</dt><dd id="entry-info-type">—</dd></div>
             <div><dt>Status</dt><dd id="entry-info-status">—</dd></div>
             <div><dt>Entry Time</dt><dd id="entry-info-entry">—</dd></div>
@@ -208,7 +208,7 @@
           <div class="panel-heading"><div><h2>Vehicle Exit & Fee Information</h2><p>Latest exit session and payment details</p></div></div>
           <dl class="information-grid">
             <div><dt>Plate</dt><dd id="exit-info-plate">Will appear here after processing.</dd></div>
-            <div><dt>Province</dt><dd id="exit-info-province">—</dd></div>
+            <div><dt>Province/Region</dt><dd id="exit-info-province">—</dd></div>
             <div><dt>Vehicle Type</dt><dd id="exit-info-type">—</dd></div>
             <div><dt>Status</dt><dd id="exit-info-status">—</dd></div>
             <div><dt>Entry Time</dt><dd id="exit-info-entry">—</dd></div>
@@ -238,7 +238,7 @@
           <div id="records-feedback" class="feedback" role="status" hidden></div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Plate</th><th>Province</th><th>Type</th><th>Entry</th><th>Slot</th><th>Status</th><th>Exit</th><th>Total Fee</th><th>Payment</th><th>Action</th></tr></thead>
+              <thead><tr><th>Plate</th><th>Vehicle Crop</th><th>Plate Crop</th><th>Province/Region</th><th>Type</th><th>Entry</th><th>Slot</th><th>Status</th><th>Exit</th><th>Total Fee</th><th>Payment</th><th>Action</th></tr></thead>
               <tbody id="vehicle-records-body"></tbody>
             </table>
           </div>
@@ -276,13 +276,50 @@
           <div class="panel-heading"><div><h2>Completed Parking Sessions</h2><p>Exited records with calculated parking duration</p></div></div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Plate</th><th>Type</th><th>Slot</th><th>Entry Time</th><th>Exit Time</th><th>Duration</th><th>Base Fee</th><th>Add. Fee</th><th>Total Fee</th><th>Payment</th><th>Action</th></tr></thead>
+              <thead><tr><th>Plate</th><th>Vehicle Crop</th><th>Plate Crop</th><th>Type</th><th>Slot</th><th>Entry Time</th><th>Exit Time</th><th>Duration</th><th>Base Fee</th><th>Add. Fee</th><th>Total Fee</th><th>Payment</th><th>Action</th></tr></thead>
               <tbody id="completed-sessions-body"></tbody>
             </table>
           </div>
         </article>
       </section>
-      <footer class="page-footer">Smart Parking Management System</footer>
+
+      <section class="page-section" data-page="analytics" hidden>
+        <article class="panel">
+          <div class="panel-heading">
+            <div><h2>Date Range</h2><p>All charts below reflect the selected vehicle entry period</p></div>
+            <span id="analytics-range-label" class="quiet-label"></span>
+          </div>
+          <div class="filter-row analytics-filters">
+            <label>Range
+              <select id="analytics-range">
+                <option value="today">Today</option>
+                <option value="7d" selected>Last 7 Days</option>
+                <option value="30d">Last 30 Days</option>
+                <option value="custom">Custom Date Range</option>
+              </select>
+            </label>
+            <label>Start date<input id="analytics-start" type="date" disabled></label>
+            <label>End date<input id="analytics-end" type="date" disabled></label>
+          </div>
+          <div id="analytics-feedback" class="feedback" role="status" hidden></div>
+        </article>
+
+        <div class="analytics-grid">
+          <article class="panel chart-panel">
+            <div class="panel-heading"><div><h2>Vehicle Type Distribution</h2><p>Share of entries by category</p></div></div>
+            <div id="vehicle-type-chart" class="chart-body"></div>
+          </article>
+          <article class="panel chart-panel">
+            <div class="panel-heading"><div><h2>Daily Vehicle Entries</h2><p>Total entries per weekday (Monday – Sunday)</p></div></div>
+            <div id="daily-chart" class="chart-body"></div>
+          </article>
+        </div>
+
+        <article class="panel chart-panel">
+          <div class="panel-heading"><div><h2>Hourly Traffic</h2><p>Vehicle entries per hour — busiest hours highlighted</p></div></div>
+          <div id="hourly-chart" class="chart-body"></div>
+        </article>
+      </section>
     </main>
   </body>
 </html>

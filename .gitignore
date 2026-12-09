@@ -33,3 +33,5 @@ desktop.ini
 
 # Environment variables
 .env
+data/
+tempCodeRunnerFile.python

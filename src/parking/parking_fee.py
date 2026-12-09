@@ -3,11 +3,12 @@ from datetime import datetime
 from typing import Any, Dict, Optional
 
 from app.database import sqlite_db
+from src.parking.vehicle_categories import normalize_supported_vehicle_type
 
 
 FEE_RATES: Dict[str, Dict[str, Any]] = {
     "motorcycle": {
-        "display_name": "Motorcycle / Bike",
+        "display_name": "Motorcycle",
         "base_fee": 20.0,
         "additional_hourly_fee": 5.0,
         "base_hours": 2,
@@ -24,21 +25,11 @@ FEE_RATES: Dict[str, Dict[str, Any]] = {
         "additional_hourly_fee": 20.0,
         "base_hours": 2,
     },
-    "truck": {
-        "display_name": "Truck",
-        "base_fee": 100.0,
-        "additional_hourly_fee": 20.0,
-        "base_hours": 2,
-    },
 }
 
 TYPE_ALIASES: Dict[str, str] = {
-    "motorcycle": "motorcycle",
     "bike": "motorcycle",
     "motorbike": "motorcycle",
-    "car": "car",
-    "bus": "bus",
-    "truck": "truck",
 }
 
 
@@ -48,10 +39,11 @@ class FeeCalculationError(ValueError):
 
 def normalize_vehicle_type(vehicle_type: str) -> str:
     cleaned = str(vehicle_type or "").strip().lower()
-    normalized = TYPE_ALIASES.get(cleaned)
-    if not normalized:
+    normalized = TYPE_ALIASES.get(cleaned, cleaned)
+    try:
+        return normalize_supported_vehicle_type(normalized)
+    except ValueError:
         raise ValueError(f"Unsupported vehicle type for fee calculation: {vehicle_type}")
-    return normalized
 
 
 def get_vehicle_rates(vehicle_type: str) -> Dict[str, Any]:

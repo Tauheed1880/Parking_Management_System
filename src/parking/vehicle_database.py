@@ -5,16 +5,11 @@ from pathlib import Path
 import pandas as pd
 
 from app.database import sqlite_db
+from src.parking.vehicle_categories import normalize_supported_vehicle_type
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RECORD_FIELDS = list(sqlite_db.VEHICLE_FIELDS)
-LAYOUT_CATEGORIES = {
-    "car": "car",
-    "bus": "bus",
-    "motorcycle": "motorcycle",
-    "truck": "bus",
-}
 
 
 class AssignmentConflictError(RuntimeError):
@@ -26,10 +21,7 @@ def _ensure_initialized():
 
 
 def _category(vehicle_type):
-    category = LAYOUT_CATEGORIES.get(str(vehicle_type).strip().lower())
-    if category is None:
-        raise ValueError("Vehicle type has no canonical parking layout.")
-    return category
+    return normalize_supported_vehicle_type(vehicle_type)
 
 
 def _translate_integrity_error(error):
@@ -51,6 +43,7 @@ def load_database():
             """
             SELECT v.id, v.plate_number, v.vehicle_type, v.entry_time, v.exit_time,
                    v.assigned_slot, v.status, v.layout_id, v.province,
+                   v.vehicle_crop_path, v.plate_crop_path,
                    f.id AS fee_id, f.duration_minutes, f.base_fee, f.additional_hours,
                    f.additional_fee, f.total_fee, f.payment_status, f.assessment_time
             FROM vehicle_records v
@@ -80,31 +73,38 @@ def load_database():
 
 def save_database(df):
     """Replace records from a dataframe while keeping the SQLite-only store."""
-    _ensure_initialized()
     records = []
     for source in df.to_dict(orient="records"):
         vehicle_type = str(source.get("vehicle_type", "") or "")
+        category = _category(vehicle_type)
+        layout_id = str(source.get("layout_id", "") or category).strip().lower()
+        if layout_id != category:
+            raise ValueError("The selected layout does not match the vehicle category.")
         records.append(
             {
                 "plate_number": str(source.get("plate_number", "") or ""),
-                "vehicle_type": vehicle_type,
+                "vehicle_type": category,
                 "entry_time": str(source.get("entry_time", "") or ""),
                 "exit_time": str(source.get("exit_time", "") or ""),
                 "assigned_slot": str(source.get("assigned_slot", "") or ""),
                 "status": str(source.get("status", "") or ""),
-                "layout_id": str(source.get("layout_id", "") or _category(vehicle_type)),
+                "layout_id": layout_id,
                 "province": source.get("province") or None,
+                "vehicle_crop_path": str(source.get("vehicle_crop_path", "") or ""),
+                "plate_crop_path": str(source.get("plate_crop_path", "") or ""),
             }
         )
 
+    _ensure_initialized()
     connection = sqlite_db.get_connection()
     try:
         connection.execute("BEGIN IMMEDIATE")
         connection.execute("DELETE FROM vehicle_records")
         connection.executemany(
             "INSERT INTO vehicle_records "
-            "(plate_number, vehicle_type, entry_time, exit_time, assigned_slot, status, layout_id, province) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "(plate_number, vehicle_type, entry_time, exit_time, assigned_slot, status, layout_id, province, "
+            "vehicle_crop_path, plate_crop_path) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [tuple(record[field] for field in RECORD_FIELDS) for record in records],
         )
         connection.commit()
@@ -150,7 +150,8 @@ def get_vehicle(plate_number):
     connection = sqlite_db.get_connection()
     try:
         row = connection.execute(
-            "SELECT id, plate_number, vehicle_type, entry_time, exit_time, assigned_slot, status, layout_id, province "
+            "SELECT id, plate_number, vehicle_type, entry_time, exit_time, assigned_slot, status, layout_id, province, "
+            "vehicle_crop_path, plate_crop_path "
             "FROM vehicle_records WHERE plate_number = ? ORDER BY id DESC LIMIT 1",
             (plate_number,),
         ).fetchone()
@@ -163,11 +164,12 @@ def get_vehicle(plate_number):
         connection.close()
 
 
-def add_vehicle(plate_number, vehicle_type, assigned_slot="", layout_id="", province=None):
+def add_vehicle(plate_number, vehicle_type, assigned_slot="", layout_id="", province=None, vehicle_crop_path="", plate_crop_path=""):
+    normalized_type = _category(vehicle_type)
     _ensure_initialized()
     assigned_slot = str(assigned_slot or "")
-    layout_id = str(layout_id or _category(vehicle_type))
-    if layout_id != _category(vehicle_type):
+    layout_id = str(layout_id or _category(normalized_type))
+    if layout_id != _category(normalized_type):
         raise ValueError("The selected layout does not match the vehicle category.")
 
     connection = sqlite_db.get_connection()
@@ -176,9 +178,19 @@ def add_vehicle(plate_number, vehicle_type, assigned_slot="", layout_id="", prov
         entry_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         cursor = connection.execute(
             "INSERT INTO vehicle_records "
-            "(plate_number, vehicle_type, entry_time, exit_time, assigned_slot, status, layout_id, province) "
-            "VALUES (?, ?, ?, '', ?, 'Inside', ?, ?)",
-            (plate_number, vehicle_type, entry_time, assigned_slot, layout_id, province or None),
+            "(plate_number, vehicle_type, entry_time, exit_time, assigned_slot, status, layout_id, province, "
+            "vehicle_crop_path, plate_crop_path) "
+            "VALUES (?, ?, ?, '', ?, 'Inside', ?, ?, ?, ?)",
+            (
+                plate_number,
+                normalized_type,
+                entry_time,
+                assigned_slot,
+                layout_id,
+                province or None,
+                str(vehicle_crop_path or ""),
+                str(plate_crop_path or ""),
+            ),
         )
         record_id = cursor.lastrowid
         from src.parking import parking_fee
@@ -186,7 +198,7 @@ def add_vehicle(plate_number, vehicle_type, assigned_slot="", layout_id="", prov
             connection,
             vehicle_record_id=record_id,
             plate_number=plate_number,
-            vehicle_type=vehicle_type,
+            vehicle_type=normalized_type,
             entry_time=entry_time,
         )
         connection.commit()
@@ -220,6 +232,8 @@ def assess_exit_fee(plate_number, assessment_time=None):
         if latest is None:
             connection.rollback()
             raise ValueError(f"No active vehicle inside found with plate {plate_number}.")
+        if latest["layout_id"] != _category(latest["vehicle_type"]):
+            raise AssignmentConflictError("The active vehicle layout does not match its category.")
 
         from src.parking import parking_fee
         fee_record = parking_fee.assess_fee_record_tx(
@@ -252,6 +266,8 @@ def finalize_exit(plate_number, exit_time=None):
         if latest is None:
             connection.rollback()
             raise ValueError(f"No active vehicle inside found with plate {plate_number}.")
+        if latest["layout_id"] != _category(latest["vehicle_type"]):
+            raise AssignmentConflictError("The active vehicle layout does not match its category.")
 
         fee = connection.execute(
             "SELECT * FROM parking_fees WHERE vehicle_record_id = ? LIMIT 1",
@@ -312,6 +328,8 @@ def finalize_exit_by_fee_id(fee_id, exit_time=None):
         if latest is None:
             connection.rollback()
             raise ValueError(f"Vehicle session {fee['vehicle_record_id']} not found.")
+        if latest["layout_id"] != _category(latest["vehicle_type"]):
+            raise AssignmentConflictError("The active vehicle layout does not match its category.")
 
         if latest["status"] == "Inside":
             connection.execute(

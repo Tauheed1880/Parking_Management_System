@@ -14,6 +14,8 @@ VEHICLE_FIELDS = (
     "status",
     "layout_id",
     "province",
+    "vehicle_crop_path",
+    "plate_crop_path",
 )
 SLOT_FIELDS = ("slot", "status", "row", "column", "x1", "y1", "x2", "y2")
 
@@ -66,7 +68,9 @@ def initialize_schema(db_path=None):
                 assigned_slot TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL CHECK (status IN ('Inside', 'Exited')),
                 layout_id TEXT NOT NULL REFERENCES layouts(type),
-                province TEXT
+                province TEXT,
+                vehicle_crop_path TEXT,
+                plate_crop_path TEXT
             )
             """
         )
@@ -76,6 +80,9 @@ def initialize_schema(db_path=None):
         }
         if "province" not in existing_cols:
             connection.execute("ALTER TABLE vehicle_records ADD COLUMN province TEXT")
+        for column in ("vehicle_crop_path", "plate_crop_path"):
+            if column not in existing_cols:
+                connection.execute(f"ALTER TABLE vehicle_records ADD COLUMN {column} TEXT")
         connection.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS uq_vehicle_active_slot_layout

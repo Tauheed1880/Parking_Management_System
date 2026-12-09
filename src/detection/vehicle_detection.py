@@ -9,8 +9,8 @@ VEHICLE_CLASS_NAMES = {
     2: "car",
     3: "motorcycle",
     5: "bus",
-    7: "truck"
 }
+VEHICLE_CLASS_IDS = tuple(VEHICLE_CLASS_NAMES)
 
 def detect_vehicle(
     image,
@@ -38,7 +38,7 @@ def detect_vehicle(
 
     print(f"\nProcessing: {filename}")
 
-    results = model(frame, classes=[2, 3, 5, 7])
+    results = model(frame, classes=list(VEHICLE_CLASS_IDS))
 
     vehicle_count = 0
     vehicle_image_paths = []
@@ -52,13 +52,16 @@ def detect_vehicle(
 
         for box in result.boxes:
 
+            class_id = int(box.cls[0])
+            if class_id not in VEHICLE_CLASS_NAMES:
+                continue
+
             confidence = float(box.conf[0])
 
             if confidence < 0.5:
                 continue
 
-            class_id = int(box.cls[0])
-            vehicle_type = VEHICLE_CLASS_NAMES.get(class_id, "unknown")
+            vehicle_type = VEHICLE_CLASS_NAMES[class_id]
 
             vehicle_count += 1
 

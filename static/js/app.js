@@ -6,6 +6,8 @@ const state = {
   activeLayout: "car",
   lastResult: null,
   lastExitResult: null,
+  analytics: null,
+  analyticsRange: "7d",
 };
 
 const pageInfo = {
@@ -15,6 +17,7 @@ const pageInfo = {
   records: ["Vehicle Records", "Search and filter the vehicle history."],
   layout: ["Parking Layout", "Review reconciled slot status by vehicle category."],
   reports: ["Parking History / Reports", "Review completed parking sessions."],
+  analytics: ["Analytics", "Vehicle entry trends and traffic insights from stored records."],
 };
 
 const statusText = (value) => String(value || "").trim();
@@ -55,6 +58,7 @@ function setPage(page) {
   el("page-title").textContent = pageInfo[page][0];
   el("page-subtitle").textContent = pageInfo[page][1];
   if (page === "layout") loadLayout(state.activeLayout);
+  if (page === "analytics") loadAnalytics();
 }
 
 function updateClock() {
@@ -91,6 +95,42 @@ function addEmptyRow(body, columns, message) {
   cell.textContent = message;
   row.append(cell);
   body.append(row);
+}
+
+function openLightbox(url, alt) {
+  let overlay = el("image-lightbox");
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.id = "image-lightbox";
+    overlay.className = "lightbox";
+    overlay.addEventListener("click", () => { overlay.hidden = true; });
+    const image = document.createElement("img");
+    image.id = "image-lightbox-image";
+    overlay.append(image);
+    document.body.append(overlay);
+  }
+  const image = el("image-lightbox-image");
+  image.src = url;
+  image.alt = alt || "Enlarged image";
+  overlay.hidden = false;
+}
+
+function addImageCell(row, path, alt) {
+  const cell = document.createElement("td");
+  const url = path ? projectOutputUrl(path) : "";
+  if (!url) {
+    cell.textContent = "—";
+    row.append(cell);
+    return;
+  }
+  const thumb = document.createElement("img");
+  thumb.className = "thumb";
+  thumb.src = url;
+  thumb.alt = alt;
+  thumb.loading = "lazy";
+  thumb.addEventListener("click", () => openLightbox(url, alt));
+  cell.append(thumb);
+  row.append(cell);
 }
 
 function renderRecentActivity(records) {
@@ -133,13 +173,15 @@ function renderRecords(records) {
   });
   el("records-count").textContent = `${filtered.length} of ${records.length} records`;
   if (!filtered.length) {
-    addEmptyRow(body, 10, "No records match the selected search and filters.");
+    addEmptyRow(body, 12, "No records match the selected search and filters.");
     return;
   }
   body.replaceChildren();
   for (const record of filtered) {
     const row = document.createElement("tr");
     addCell(row, record.plate_number);
+    addImageCell(row, record.vehicle_crop_path, "Vehicle crop");
+    addImageCell(row, record.plate_crop_path, "Number plate crop");
     addCell(row, record.province || "—");
     addCell(row, record.vehicle_type);
     addCell(row, record.entry_time);
@@ -223,13 +265,15 @@ function renderReports(records) {
   const body = el("completed-sessions-body");
   const completed = sortedByEntry(exited);
   if (!completed.length) {
-    addEmptyRow(body, 11, "No completed parking sessions are available yet.");
+    addEmptyRow(body, 13, "No completed parking sessions are available yet.");
     return;
   }
   body.replaceChildren();
   for (const record of completed) {
     const row = document.createElement("tr");
     addCell(row, record.plate_number);
+    addImageCell(row, record.vehicle_crop_path, "Vehicle crop");
+    addImageCell(row, record.plate_crop_path, "Number plate crop");
     addCell(row, record.vehicle_type);
     addCell(row, record.assigned_slot);
     addCell(row, record.entry_time);
@@ -395,7 +439,7 @@ function renderEntryResult(data, record) {
   el("entry-info-plate").textContent = vehicle.plate_number || plate.plate_number || "Not available";
   el("entry-info-province").textContent = vehicle.province || plate.province || "—";
   el("entry-info-type").textContent = vehicle.vehicle_type || data.vehicle_type || "Not available";
-  el("entry-info-status").textContent = vehicle.status || "Inside";
+  el("entry-info-status").textContent = vehicle.status || data.status || "Inside";
   el("entry-info-entry").textContent = vehicle.entry_time || fee.entry_time || "Not available";
   el("entry-info-slot").textContent = vehicle.assigned_slot || data.assigned_slot || "Not available";
 }
@@ -802,6 +846,278 @@ async function loadLayout(category, force = false) {
 }
 
 /* ============================================================
+   Analytics – charts and date filters
+   ============================================================ */
+
+const VEHICLE_TYPE_META = [
+  { key: "bus", label: "Bus", color: "#152b3d" },
+  { key: "car", label: "Car", color: "#557b98" },
+  { key: "motorcycle", label: "Motorcycle", color: "#8fabbd" },
+];
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function chartEmpty(container, message) {
+  container.replaceChildren();
+  const note = document.createElement("p");
+  note.className = "chart-empty";
+  note.textContent = message;
+  container.append(note);
+}
+
+function formatDay(value) {
+  const day = String(value || "").slice(0, 10);
+  const parsed = Date.parse(`${day}T00:00:00`);
+  if (!Number.isFinite(parsed)) return day || "—";
+  return new Intl.DateTimeFormat(undefined, { day: "2-digit", month: "short", year: "numeric" }).format(parsed);
+}
+
+function analyticsQuery() {
+  const preset = state.analyticsRange;
+  const params = new URLSearchParams({ range: preset });
+  if (preset === "custom") {
+    const start = el("analytics-start").value;
+    const end = el("analytics-end").value;
+    if (start) params.set("start", start);
+    if (end) params.set("end", end);
+  }
+  return params.toString();
+}
+
+async function loadAnalytics() {
+  const preset = state.analyticsRange;
+  if (preset === "custom" && (!el("analytics-start").value || !el("analytics-end").value)) {
+    showFeedback(el("analytics-feedback"), "Choose both a start and end date to apply the custom range.");
+    return;
+  }
+  showFeedback(el("analytics-feedback"), "Loading analytics…");
+  try {
+    const data = await apiData(`/api/analytics?${analyticsQuery()}`);
+    state.analytics = data;
+    renderAnalytics(data);
+    showFeedback(el("analytics-feedback"), "");
+  } catch (error) {
+    showFeedback(el("analytics-feedback"), error.message, "error");
+  }
+}
+
+function renderAnalytics(data) {
+  if (!data) {
+    chartEmpty(el("vehicle-type-chart"), "No analytics data available.");
+    chartEmpty(el("daily-chart"), "No analytics data available.");
+    chartEmpty(el("hourly-chart"), "No analytics data available.");
+    el("analytics-range-label").textContent = "";
+    return;
+  }
+  const range = data.date_range || {};
+  el("analytics-range-label").textContent = `${formatDay(range.start)} — ${formatDay(range.end)}`;
+  renderDoughnut(el("vehicle-type-chart"), data.vehicle_types || {}, Number(data.total_entries) || 0);
+  const dailyItems = (data.daily || []).map((day) => ({
+    label: String(day.label).slice(0, 3),
+    fullLabel: day.label,
+    value: Number(day.count) || 0,
+  }));
+  renderBarChart(el("daily-chart"), dailyItems, { unit: "entries", labelEvery: 1 });
+  const hourlyItems = (data.hourly || []).map((item) => {
+    const hour = String(item.hour).padStart(2, "0");
+    return { label: hour, fullLabel: `${hour}:00`, value: Number(item.count) || 0 };
+  });
+  renderBarChart(el("hourly-chart"), hourlyItems, { unit: "entries", labelEvery: 3 });
+}
+
+function renderDoughnut(container, types, total) {
+  container.replaceChildren();
+  if (!total) {
+    chartEmpty(container, "No vehicle entries were recorded in this range.");
+    return;
+  }
+  const radius = 62;
+  const stroke = 26;
+  const circumference = 2 * Math.PI * radius;
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 220 220");
+  svg.setAttribute("class", "chart-svg doughnut-svg");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Vehicle type distribution");
+
+  let offset = 0;
+  for (const meta of VEHICLE_TYPE_META) {
+    const value = Number(types[meta.key]) || 0;
+    if (value <= 0) continue;
+    const length = (value / total) * circumference;
+    const circle = document.createElementNS(SVG_NS, "circle");
+    circle.setAttribute("cx", "110");
+    circle.setAttribute("cy", "110");
+    circle.setAttribute("r", String(radius));
+    circle.setAttribute("fill", "none");
+    circle.setAttribute("stroke", meta.color);
+    circle.setAttribute("stroke-width", String(stroke));
+    circle.setAttribute("stroke-dasharray", `${length} ${circumference - length}`);
+    circle.setAttribute("stroke-dashoffset", String(-offset));
+    circle.setAttribute("transform", "rotate(-90 110 110)");
+    const title = document.createElementNS(SVG_NS, "title");
+    title.textContent = `${meta.label}: ${value} (${((value / total) * 100).toFixed(1)}%)`;
+    circle.append(title);
+    svg.append(circle);
+    offset += length;
+  }
+
+  const totalText = document.createElementNS(SVG_NS, "text");
+  totalText.setAttribute("x", "110");
+  totalText.setAttribute("y", "106");
+  totalText.setAttribute("text-anchor", "middle");
+  totalText.setAttribute("class", "doughnut-total");
+  totalText.textContent = String(total);
+  const caption = document.createElementNS(SVG_NS, "text");
+  caption.setAttribute("x", "110");
+  caption.setAttribute("y", "126");
+  caption.setAttribute("text-anchor", "middle");
+  caption.setAttribute("class", "doughnut-caption");
+  caption.textContent = "entries";
+  svg.append(totalText, caption);
+
+  const wrap = document.createElement("div");
+  wrap.className = "doughnut-wrap";
+  wrap.append(svg);
+
+  const legend = document.createElement("ul");
+  legend.className = "chart-legend";
+  for (const meta of VEHICLE_TYPE_META) {
+    const value = Number(types[meta.key]) || 0;
+    const percent = total ? ((value / total) * 100).toFixed(1) : "0.0";
+    const item = document.createElement("li");
+    const swatch = document.createElement("i");
+    swatch.className = "legend-swatch";
+    swatch.style.background = meta.color;
+    const label = document.createElement("span");
+    label.className = "legend-label";
+    label.textContent = meta.label;
+    const count = document.createElement("strong");
+    count.textContent = String(value);
+    const pct = document.createElement("span");
+    pct.className = "legend-percent";
+    pct.textContent = `${percent}%`;
+    item.append(swatch, label, count, pct);
+    legend.append(item);
+  }
+  wrap.append(legend);
+  container.append(wrap);
+}
+
+function renderBarChart(container, items, options = {}) {
+  container.replaceChildren();
+  const max = items.length ? Math.max(...items.map((item) => item.value)) : 0;
+  if (!items.length || max <= 0) {
+    chartEmpty(container, "No vehicle entries were recorded in this range.");
+    return;
+  }
+  const width = 760;
+  const height = 320;
+  const pad = { top: 26, right: 18, bottom: 42, left: 44 };
+  const plotW = width - pad.left - pad.right;
+  const plotH = height - pad.top - pad.bottom;
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("class", "chart-svg bar-svg");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Vehicle entries bar chart");
+
+  const ticks = 4;
+  for (let i = 0; i <= ticks; i += 1) {
+    const value = Math.round((max / ticks) * i);
+    const y = pad.top + plotH - plotH * (value / max);
+    const line = document.createElementNS(SVG_NS, "line");
+    line.setAttribute("x1", String(pad.left));
+    line.setAttribute("x2", String(width - pad.right));
+    line.setAttribute("y1", String(y));
+    line.setAttribute("y2", String(y));
+    line.setAttribute("class", "chart-grid");
+    svg.append(line);
+    const tickLabel = document.createElementNS(SVG_NS, "text");
+    tickLabel.setAttribute("x", String(pad.left - 8));
+    tickLabel.setAttribute("y", String(y + 4));
+    tickLabel.setAttribute("text-anchor", "end");
+    tickLabel.setAttribute("class", "chart-axis-label");
+    tickLabel.textContent = String(value);
+    svg.append(tickLabel);
+  }
+
+  const slot = plotW / items.length;
+  const barW = Math.min(56, slot * 0.62);
+  const step = options.labelEvery || 1;
+
+  items.forEach((item, index) => {
+    const isBusiest = item.value === max;
+    const barH = (item.value / max) * plotH;
+    const x = pad.left + slot * index + (slot - barW) / 2;
+    const y = pad.top + plotH - barH;
+    const rect = document.createElementNS(SVG_NS, "rect");
+    rect.setAttribute("x", String(x));
+    rect.setAttribute("y", String(y));
+    rect.setAttribute("width", String(barW));
+    rect.setAttribute("height", String(Math.max(barH, item.value > 0 ? 1 : 0)));
+    rect.setAttribute("rx", "3");
+    rect.setAttribute("class", isBusiest ? "chart-bar busiest" : "chart-bar");
+    const title = document.createElementNS(SVG_NS, "title");
+    title.textContent = `${item.fullLabel || item.label}: ${item.value} ${options.unit || ""}`.trim();
+    rect.append(title);
+    svg.append(rect);
+
+    if (item.value > 0) {
+      const valueLabel = document.createElementNS(SVG_NS, "text");
+      valueLabel.setAttribute("x", String(x + barW / 2));
+      valueLabel.setAttribute("y", String(y - 6));
+      valueLabel.setAttribute("text-anchor", "middle");
+      valueLabel.setAttribute("class", "chart-value-label");
+      valueLabel.textContent = String(item.value);
+      svg.append(valueLabel);
+    }
+
+    if (index % step === 0) {
+      const xLabel = document.createElementNS(SVG_NS, "text");
+      xLabel.setAttribute("x", String(x + barW / 2));
+      xLabel.setAttribute("y", String(pad.top + plotH + 20));
+      xLabel.setAttribute("text-anchor", "middle");
+      xLabel.setAttribute("class", "chart-axis-label");
+      xLabel.textContent = item.label;
+      svg.append(xLabel);
+    }
+  });
+
+  container.append(svg);
+}
+
+function syncAnalyticsDateInputs() {
+  const custom = state.analyticsRange === "custom";
+  el("analytics-start").disabled = !custom;
+  el("analytics-end").disabled = !custom;
+}
+
+function wireAnalyticsFilters() {
+  const rangeSelect = el("analytics-range");
+  const startInput = el("analytics-start");
+  const endInput = el("analytics-end");
+  if (!rangeSelect || !startInput || !endInput) return;
+  const today = new Date().toISOString().slice(0, 10);
+  startInput.max = today;
+  endInput.max = today;
+  const applyDates = () => {
+    if (state.analyticsRange !== "custom") return;
+    if (!startInput.value || !endInput.value) {
+      showFeedback(el("analytics-feedback"), "Choose both a start and end date to apply the custom range.");
+      return;
+    }
+    loadAnalytics();
+  };
+  rangeSelect.addEventListener("change", () => {
+    state.analyticsRange = rangeSelect.value;
+    syncAnalyticsDateInputs();
+    applyDates();
+  });
+  startInput.addEventListener("change", applyDates);
+  endInput.addEventListener("change", applyDates);
+}
+
+/* ============================================================
    Initialization and event wiring
    ============================================================ */
 
@@ -816,6 +1132,13 @@ el("record-type-filter").addEventListener("change", () => renderRecords(state.re
 el("record-status-filter").addEventListener("change", () => renderRecords(state.records));
 
 wireBannerButtons();
+wireAnalyticsFilters();
+syncAnalyticsDateInputs();
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  const overlay = el("image-lightbox");
+  if (overlay) overlay.hidden = true;
+});
 
 updateClock();
 window.setInterval(updateClock, 1000);

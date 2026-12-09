@@ -6,18 +6,16 @@ import pandas as pd
 from ultralytics import YOLO
 
 from app.database import sqlite_db
+from src.parking.vehicle_categories import (
+    SUPPORTED_VEHICLE_TYPES,
+    normalize_supported_vehicle_type,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LAYOUT_FOLDER = PROJECT_ROOT / "output" / "parking_layout"
 PARKING_MODEL_PATH = PROJECT_ROOT / "models" / "parking_lot.pt"
 
-VEHICLE_CATEGORY = {
-    "car": "car",
-    "bus": "bus",
-    "motorcycle": "motorcycle",
-    "truck": "bus",
-}
 LAYOUT_FILENAMES = {
     "car": "car_base_layout.jpg",
     "bus": "bus_base_layout.jpg",
@@ -47,10 +45,18 @@ except Exception as exc:
 
 
 def get_category(vehicle_type):
-    category = VEHICLE_CATEGORY.get(str(vehicle_type).strip().lower())
-    if category is None:
-        raise ParkingError("unsupported_vehicle_type", "Vehicle type is not supported.", 422)
-    return category
+    try:
+        return normalize_supported_vehicle_type(vehicle_type)
+    except ValueError:
+        raise ParkingError("unsupported_vehicle_type", "Unsupported Vehicle.", 422)
+
+
+def is_supported_vehicle_type(vehicle_type):
+    try:
+        normalize_supported_vehicle_type(vehicle_type)
+        return True
+    except ValueError:
+        return False
 
 
 def canonical_layout_path(category):

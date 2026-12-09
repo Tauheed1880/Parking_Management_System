@@ -40,6 +40,19 @@ def _output_url(path):
     return "/output/" + quote(relative.as_posix())
 
 
+def _relative_output_path(path):
+    """Return a path relative to OUTPUT_DIR (served under /output) for storage."""
+    if not path:
+        return ""
+    source = Path(path)
+    if not source.is_absolute():
+        source = Path.cwd() / source
+    try:
+        return source.resolve().relative_to(OUTPUT_DIR.resolve()).as_posix()
+    except (OSError, ValueError):
+        return ""
+
+
 def _request_image_urls(original_path, vehicle_detection_path, plate_detection_paths, plate_images):
     candidates = {
         "original": original_path,
@@ -83,20 +96,24 @@ def process_vehicle_image(contents, original_filename, mode="auto"):
         except Exception as exc:
             raise ParkingError("vehicle_model_error", f"Vehicle detection failed: {exc}", 500)
         if not vehicle_types or not vehicle_images:
-            raise ParkingError("vehicle_not_detected", "No supported vehicle was detected in the image.", 422)
+            raise ParkingError("vehicle_not_detected", "No vehicle was detected in the image.", 422)
 
         detected_type = str(vehicle_types[0]).strip().lower()
-        category = get_category(detected_type)
-        reconciliation = reconcile_layout(detected_type)
+        try:
+            category = get_category(detected_type)
+        except ParkingError:
+            raise ParkingError("vehicle_not_detected", "No supported vehicle was detected.", 422)
+        detected_type = category
+        reconciliation = reconcile_layout(category)
 
         try:
             plate_detection_paths, plate_images = detect_plate(vehicle_images)
             if not plate_images:
                 raise ParkingError("plate_unreadable", "No license plate was detected.", 422)
             _, ocr_records = read_plate(plate_images)
-        except ParkingError:
-            raise
         except Exception as exc:
+            if isinstance(exc, ParkingError):
+                raise
             raise ParkingError("plate_model_error", f"License-plate processing failed: {exc}", 500)
 
         if not ocr_records or not str(ocr_records[0].get("plate_number", "")).strip():
@@ -119,6 +136,8 @@ def process_vehicle_image(contents, original_filename, mode="auto"):
             plate_detection_paths,
             plate_images,
         )
+        vehicle_crop_path = _relative_output_path(vehicle_images[0] if vehicle_images else None)
+        plate_crop_path = _relative_output_path(plate_images[0] if plate_images else None)
 
         is_inside = vehicle_database.is_vehicle_inside(plate_number)
 
@@ -136,11 +155,13 @@ def process_vehicle_image(contents, original_filename, mode="auto"):
                 raise ParkingError("assignment_conflict", "The active vehicle record could not be read.", 409)
             stored_type = str(vehicle_record["vehicle_type"]).strip().lower()
             stored_category = get_category(stored_type)
+            if str(vehicle_record.get("layout_id", "")).strip().lower() != stored_category:
+                raise ParkingError("assignment_conflict", "The active vehicle layout does not match its type.", 409)
             assigned_slot = str(vehicle_record["assigned_slot"]).strip()
             if not assigned_slot:
                 raise ParkingError("assignment_conflict", "The active vehicle has no assigned slot.", 409)
             if stored_category != category:
-                reconciliation = reconcile_layout(stored_type)
+                reconciliation = reconcile_layout(stored_category)
             if assigned_slot not in set(reconciliation["slots"]["slot"].astype(str)):
                 raise ParkingError("assignment_conflict", "The active slot is not present in the selected layout.", 409)
 
@@ -157,7 +178,7 @@ def process_vehicle_image(contents, original_filename, mode="auto"):
 
             # 2. When payment is Unpaid: block exit authorization, keep vehicle Inside, keep slot occupied
             if payment_status != "paid":
-                reconciliation = reconcile_layout(stored_type)
+                reconciliation = reconcile_layout(stored_category)
                 return {
                     "action": "exit_blocked",
                     "exit_authorized": False,
@@ -179,7 +200,7 @@ def process_vehicle_image(contents, original_filename, mode="auto"):
             except Exception as exc:
                 raise ParkingError("exit_error", f"Vehicle exit could not be finalized: {exc}", 500)
 
-            reconciliation = reconcile_layout(stored_type)
+            reconciliation = reconcile_layout(stored_category)
             try:
                 draw_parking_layout(stored_category, assigned_slot)
             except Exception as exc:
@@ -231,6 +252,8 @@ def process_vehicle_image(contents, original_filename, mode="auto"):
                 assigned_slot=assigned_slot,
                 layout_id=category,
                 province=plate_result.get("province"),
+                vehicle_crop_path=vehicle_crop_path,
+                plate_crop_path=plate_crop_path,
             )
         except vehicle_database.AssignmentConflictError as exc:
             raise ParkingError("assignment_conflict", str(exc), 409)
